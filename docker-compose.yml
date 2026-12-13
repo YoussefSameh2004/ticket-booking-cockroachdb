@@ -1,0 +1,58 @@
+name: ticket-db
+
+x-node: &node
+  image: cockroachdb/cockroach:v23.1.30
+  networks: [roachnet]
+
+services:
+  roach1:
+    <<: *node
+    hostname: roach1
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach1
+    ports: ["8090:8080"]
+    volumes: ["roach1-data:/cockroach/cockroach-data"]
+
+  roach2:
+    <<: *node
+    hostname: roach2
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach2
+    ports: ["8081:8080"]
+    volumes: ["roach2-data:/cockroach/cockroach-data"]
+
+  roach3:
+    <<: *node
+    hostname: roach3
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach3
+    ports: ["8082:8080"]
+    volumes: ["roach3-data:/cockroach/cockroach-data"]
+
+  # Runs once to join the three nodes into one cluster, then exits.
+  init:
+    <<: *node
+    depends_on: [roach1, roach2, roach3]
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        until out=$$(/cockroach/cockroach init --insecure --host=roach1:26257 2>&1); do
+          echo "$$out"
+          echo "$$out" | grep -q "already been initialized" && break
+          sleep 2
+        done
+        echo "Cluster is ready"
+
+  haproxy:
+    image: haproxy:3.0
+    depends_on: [roach1, roach2, roach3]
+    ports:
+      - "26257:26257"   # the app connects here
+      - "8404:8404"     # HAProxy status page
+    volumes: ["./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    networks: [roachnet]
+
+networks:
+  roachnet:
+
+volumes:
+  roach1-data:
+  roach2-data:
+  roach3-data:
