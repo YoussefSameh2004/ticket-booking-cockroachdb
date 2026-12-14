@@ -11,26 +11,16 @@ Application ──> HAProxy :26257 ──┬──> roach1
 | Service | Role | Port on the host |
 |---|---|---|
 | roach1, roach2, roach3 | Database nodes, one data volume each | dashboards: 8090, 8081, 8082 |
+| api | FastAPI service using `haproxy:26257` | 8000 |
 | init | Initializes the cluster once, then exits | none |
 | haproxy | Single entry point, load balancing and failover | 26257 (SQL), 8404 (status page) |
 
 ## How to run
 
-Requirements: Docker with Docker Compose.
-
-```bash
-docker compose up -d
-docker compose logs init      # expected: "Cluster is ready"
-docker compose exec roach1 ./cockroach node status --insecure
-```
-
-Connection string for the application:
-
-```
-postgresql://root@localhost:26257/<database>?sslmode=disable
-```
-
-Stop with `docker compose down`. Adding `-v` also deletes the data.
+Follow the [setup in the repository README](../README.md#start-the-cluster-and-api)
+to initialize the cluster, apply the schema and start the API. The Compose API
+service joins the same network as HAProxy and checks that it can query the
+ticketing schema. The SQL, API and management ports are published on loopback.
 
 ## Networking
 
@@ -52,14 +42,12 @@ All containers share one Docker network and find each other by service name. Eac
 - With 2 nodes down there is no majority, so the affected ranges cannot serve requests until a node returns.
 - A restarted node receives the changes it missed.
 
-## Test results (13 December 2026)
+## Verified behavior
 
-| Test | Result |
-|---|---|
-| Node status after startup | 3 nodes available and live |
-| 4 new connections through HAProxy | Served by nodes 2, 3, 1, 2 |
-| Write and read with roach2 stopped | Succeeded, both rows returned |
-| Restart roach2 | Container started again |
+The [healthy-load run](../benchmarks/results/performance.md) records write activity
+on each node and voting replica placement. The
+[failure runs](../benchmarks/results/node_failure.md) crash each node separately
+while real booking traffic continues.
 
 ## Limitations
 

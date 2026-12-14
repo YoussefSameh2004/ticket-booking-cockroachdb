@@ -1,128 +1,93 @@
-# Distributed Ticket Booking System (CockroachDB v23.1)
+# Distributed Ticket Booking System
 
-## How to run
-~~~
+A FastAPI REST service for reserving and paying for event seats, backed by three CockroachDB v23.1.30 nodes. HAProxy routes new Psycopg connections across healthy nodes. CockroachDB replicates ranges across the cluster, and the API retries transient transactions.
+
+[Final PDF report](output/pdf/final-report.pdf) · [Performance results](benchmarks/results/performance.md) · [Failure results](benchmarks/results/node_failure.md) · [Schema](schema/schema.sql) · [ERD](docs/erd.png)
+
+## Start the cluster and API
+
+Use Docker with the Compose plugin. Run these commands from the repository root.
+
+```sh
 docker compose up -d
+docker compose wait init
+docker compose exec -T roach1 ./cockroach node status --insecure
+```
+
+On a new volume, create the database, apply the schema, and load the sample data once. The setup commands connect to the initialized node directly so they can run while HAProxy completes its first readiness checks.
+
+```sh
 docker compose cp schema/schema.sql roach1:/tmp/schema.sql
-docker compose exec roach1 ./cockroach sql --insecure --host=haproxy:26257 -e "CREATE DATABASE ticketing"
-docker compose exec roach1 ./cockroach sql --insecure --host=haproxy:26257 -d ticketing -f /tmp/schema.sql
-~~~
-
-Load the schema only once.
-
-- App connection: postgresql://root@localhost:26257/ticketing?sslmode=disable
-- Database dashboard: http://localhost:8090
-- HAProxy status: http://localhost:8404
-
-See the docs folder for the deployment and database design.
-
-## Application (FastAPI + Psycopg 3)
-
-REST API for the ticket booking system. Every database operation runs through
-`run_tx()` in `app/db.py`, which:
-- retries the whole transaction on serialization failures (SQLSTATE `40001`),
-- discards dead connections and retries when a node goes down,
-- uses exponential backoff with jitter (max 6 attempts).
-
-### Prerequisites
-- Docker Desktop, Python 3.11+, Git
-- The cluster running and the schema loaded (see "How to run" above)
-
-### 1. Load the seed data (once)
-```powershell
 docker compose cp schema/seed.sql roach1:/tmp/seed.sql
-docker compose exec roach1 ./cockroach sql --insecure --host=haproxy:26257 -d ticketing -f /tmp/seed.sql
+docker compose exec -T roach1 ./cockroach sql --insecure -e "CREATE DATABASE IF NOT EXISTS ticketing"
+docker compose exec -T roach1 ./cockroach sql --insecure -d ticketing -f /tmp/schema.sql
+docker compose exec -T roach1 ./cockroach sql --insecure -d ticketing -f /tmp/seed.sql
 ```
-Creates 4 users, 1 venue with 50 seats, 1 event, 1 session and 50 available seats.
 
-### 2. Run the app
-```powershell
-cd app
-python -m venv venv
-venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn main:app --reload
+```sh
+docker compose up -d --build --wait --wait-timeout 90 api
+curl -fsS http://127.0.0.1:8000/health
 ```
-- API: http://localhost:8000
-- Interactive docs (try every endpoint): http://localhost:8000/docs
-- Database URL defaults to `postgresql://root@localhost:26257/ticketing?sslmode=disable`
-  (through HAProxy). Override it with the `DB_URL` environment variable.
 
-### Test data IDs
-| What | ID |
+| Service | Local endpoint |
 |---|---|
-| Customer A | `00000000-0000-0000-0000-000000000011` |
-| Customer B | `00000000-0000-0000-0000-000000000012` |
-| Customer C | `00000000-0000-0000-0000-000000000013` |
-| Session (50 seats) | `00000000-0000-0000-0000-0000000000b1` |
+| Interactive API | [127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) |
+| SQL through HAProxy | `postgresql://root@127.0.0.1:26257/ticketing?sslmode=disable` |
+| HAProxy backends | [127.0.0.1:8404](http://127.0.0.1:8404/) |
+| CockroachDB consoles | [roach1](http://127.0.0.1:8090/), [roach2](http://127.0.0.1:8081/), [roach3](http://127.0.0.1:8082/) |
 
-### Endpoints
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | Checks the DB connection, returns the DB time |
-| GET | `/sessions/{session_id}/seats` | Lists seats and their status |
-| POST | `/bookings` | Holds seats for a user (needs `Idempotency-Key` header) |
-| GET | `/bookings/{booking_id}` | Booking details |
-| POST | `/bookings/{booking_id}/pay` | Pays and confirms (needs `Idempotency-Key` header) |
-| POST | `/admin/expire-holds` | Releases seats whose 10-minute hold expired |
+The API container uses `haproxy:26257` over the Compose network. For host development, install the Python dependencies below, then run `python -m uvicorn main:app --app-dir app` with port 8000 free. Set `DB_URL` to override the host SQL URL.
 
-`POST /bookings` body:
-```json
-{
-  "user_id": "00000000-0000-0000-0000-000000000011",
-  "session_id": "00000000-0000-0000-0000-0000000000b1",
-  "seat_ids": ["<seat_id_1>", "<seat_id_2>"]
-}
+Stop the services with `docker compose --profile api down`. For this local course deployment, the database uses insecure mode and all published ports are bound to loopback.
+
+## Book a seat
+
+1. List the 50 seeded seats with `GET /sessions/00000000-0000-0000-0000-0000000000b1/seats`.
+2. Send `POST /bookings` with an `Idempotency-Key: <UUID>` header and the following body. A successful booking holds the seats for ten minutes.
+
+   ```json
+   {
+     "user_id": "00000000-0000-0000-0000-000000000011",
+     "session_id": "00000000-0000-0000-0000-0000000000b1",
+     "seat_ids": ["<seat_id from step 1>"]
+   }
+   ```
+
+3. Call `POST /bookings/{booking_id}/pay` with a new key to simulate payment, then `GET /bookings/{booking_id}` to verify the `CONFIRMED` status.
+
+A client retry should reuse the same key and request data. A replay returns the original booking or payment ID with `replayed: true`. If two customers race for a seat, the loser receives HTTP 409. The API also returns 409 when a key is reused for different request data. `POST /admin/expire-holds` releases expired seats and marks the affected bookings `EXPIRED`. Other responses include 400 for invalid reference data, 404 for a missing booking, 422 for invalid request format, and 503 after database retries are exhausted.
+
+## Reproduce the measurements
+
+Create a Python 3.12 environment on the host.
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r app/requirements.txt
 ```
-Maximum 10 seats per booking. Get seat IDs from `GET /sessions/{id}/seats`.
 
-### Idempotency
-- Send a header `Idempotency-Key: <UUID>` on `POST /bookings` and `POST /bookings/{id}/pay`.
-- Use a **new UUID for each new request**. Repeat the **same** UUID only to retry the same request.
-- A repeated request returns the original result with `"replayed": true` and changes nothing.
-- Generate a UUID in PowerShell with `[guid]::NewGuid()`, or use `uuid.uuid4()` in Python.
+In PowerShell, use `py -3.12 -m venv .venv` and `.venv\Scripts\Activate.ps1`.
 
-### Response codes
-| Code | Meaning |
+Run the healthy-load benchmark while the Compose API is up. It runs 400 seat-list requests and 400 distinct-seat bookings per client level (1, 5, 10, 20), plus a 32-client same-seat race. It repeats each batch three times, verifies writes in SQL, and records SQL counters and voting replica placement for every node.
+
+```sh
+python benchmarks/run.py
+```
+
+Run the reliability suite separately on the local lab cluster. It starts a second API process on port 8765 and kills each database node in turn while creating bookings.
+
+```sh
+TEST_RESULTS_DIR=benchmarks/runs/reliability python tests/run_all.py
+```
+
+In PowerShell, set `$env:TEST_RESULTS_DIR = 'benchmarks/runs/reliability'` before running the command. Both suites create and remove their own test fixtures. Run them sequentially on a quiet cluster so the load measurements represent the benchmark workload.
+
+## Integration handoff
+
+| Area | Review together |
 |---|---|
-| 200 | Success (check `replayed`) |
-| 400 | Invalid user, session or data |
-| 404 | Booking not found |
-| 409 | Seat already taken or held / booking not payable (already paid, hold expired) |
-| 422 | Bad request format (for example, an invalid UUID) |
-| 503 | Database unavailable after all retries (client may retry with the same key) |
-
-409 on `/bookings` is the expected outcome when several clients fight for the same seat.
-
-### Quick manual test
-1. `GET /sessions/<session_id>/seats` and copy two seat IDs.
-2. `POST /bookings` with a new key. Expect `PENDING` and `replayed: false`.
-3. Send the identical request again. Expect the same `booking_id` and `replayed: true`.
-4. `POST /bookings` with a new key and the same seats for another user. Expect 409.
-5. `POST /bookings/{id}/pay` with a new key. Expect `SUCCESS`, then `GET /bookings/{id}` shows `CONFIRMED`.
-
-### Node failure demo
-With the app running and requests flowing:
-```powershell
-docker compose stop roach2      # kill a node
-docker compose start roach2     # bring it back
-```
-Requests keep working through HAProxy. Requests in flight at the moment of the kill
-may be retried, which is safe because of the idempotency keys.
-Cluster state: http://localhost:8090 (DB Console), http://localhost:8404 (HAProxy).
-
-### Reset the test data (between test or load runs)
-There are only 50 seats, so they run out quickly. Run this to free them all:
-```powershell
-docker compose exec roach1 ./cockroach sql --insecure --host=haproxy:26257 -d ticketing -e "DELETE FROM payments WHERE true; DELETE FROM booking_seats WHERE true; UPDATE event_seat_inventory SET status='AVAILABLE', booking_id=NULL, hold_expires_at=NULL WHERE true; DELETE FROM bookings WHERE true;"
-```
-
-### Notes for testing and load-testing members
-- **Concurrent booking test:** many clients booking the same seats should produce exactly one
-  200 and the rest 409, never a double booking. Verify with
-  `SELECT seat_id, count(*) FROM booking_seats GROUP BY seat_id HAVING count(*) > 1;`
-  (it should return 0 rows).
-- **Idempotency test:** send the same request with the same key several times in parallel and
-  confirm that only one booking exists.
-- **Failover test:** stop a node during a run, then compare success and failure counts.
-- The app does not yet log retry counts.
+| Cluster and schema | Start from fresh volumes, confirm the three nodes are healthy, and compare [cluster deployment](docs/deployment.md) with the [schema and ERD](docs/database-design.md). |
+| API | Confirm the request contract in the interactive docs, then review key reuse, hold expiry, and the payment race. |
+| Reliability and benchmark | Follow the [test guide](tests/README.md), compare correctness outcomes and node counters, and keep the measured JSON with each rerun. |
+| Submission | Submit the GitHub repository and the [final PDF report](output/pdf/final-report.pdf) alongside the team's schema and ERD. |

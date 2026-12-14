@@ -1,30 +1,32 @@
-# Reliability and fault tolerance tests (Member 4)
+# Reliability and fault tolerance tests
 
-These tests use the existing application and cluster without changing them. Each
-test creates its own venue, seats and session and deletes them at the end.
+Each test creates its own venue, seats and session and deletes them at the end.
+Use a local lab cluster with the ticketing schema loaded, an active environment
+with [the app dependencies](../app/requirements.txt), and a free port 8765. The
+suite starts an instrumented copy of the real API. See the
+[main README](../README.md) for cluster setup and the separate load benchmark.
 
-## Before running
-1. The cluster is up and the schema is loaded (see the main README, "How to run").
-2. The virtual environment from `app/requirements.txt` is active. No extra packages.
-3. Port 8765 is free. The tests start the application themselves.
+Run from the repository root. Set `TEST_RESULTS_DIR` to keep a rerun separate from
+the earlier committed results in `tests/results`.
 
-## Run (from the repository root)
-```powershell
-python tests/run_all.py                    # everything, about 5 minutes
-python tests/test_concurrency.py           # simultaneous transactions and insertions
-python tests/test_retry_idempotency.py     # retries, idempotency, expired holds
-python tests/failure_test.py               # kills roach1, roach2, roach3 one at a time
-python tests/failure_test.py --nodes roach2 --down 60
+```sh
+export TEST_RESULTS_DIR=benchmarks/runs/reliability
+python tests/run_all.py
+python tests/test_concurrency.py
+python tests/test_retry_idempotency.py
+python tests/failure_test.py --nodes roach2 --down 30
 ```
-Results are written to `tests/results/` as Markdown tables and JSON.
+
+In PowerShell, use `$env:TEST_RESULTS_DIR = 'benchmarks/runs/reliability'`.
 
 | File | Purpose |
 |---|---|
-| `common.py` | Test data, HTTP client, starting the app, saving results |
-| `app_runner.py` | Starts the unchanged app and counts transaction retries |
-| `test_concurrency.py` | Same seat, different seats, overlapping seats, parallel duplicates |
-| `test_retry_idempotency.py` | 40001 retry, dropped connection, replay, rollback, expiry |
-| `failure_test.py` | Node failure under traffic (the failure simulation script) |
+| `common.py` | Fixture data, HTTP client, API lifecycle, and result files |
+| `app_runner.py` | Runs the API with test-only retry counters |
+| `test_concurrency.py` | Concurrent writes, overlap, duplicate requests, and payment races |
+| `test_retry_idempotency.py` | Serialization, dropped connections, replays, rollback, and hold expiry |
+| `failure_test.py` | Kills one local CockroachDB node at a time under sustained booking traffic and restarts it |
 
-`FAIL` means a required behaviour is broken. `FINDING` means a weakness to discuss.
-A `FAIL` is currently expected for the expired hold test (see `docs/testing.md`).
+A test failure exits with a nonzero status. The fault test requires three
+voting replicas before each crash. Review the
+[test method and final evidence](../docs/testing.md).
