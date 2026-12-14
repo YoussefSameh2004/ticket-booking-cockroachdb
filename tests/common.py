@@ -19,7 +19,7 @@ from pathlib import Path
 import psycopg
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = Path(__file__).resolve().parent / "results"
+RESULTS = Path(os.getenv("TEST_RESULTS_DIR", str(ROOT / "tests" / "results")))
 DB_URL = os.getenv("DB_URL", "postgresql://root@localhost:26257/ticketing?sslmode=disable")
 API_PORT = int(os.getenv("TEST_API_PORT", "8765"))
 API = f"http://127.0.0.1:{API_PORT}"
@@ -34,12 +34,12 @@ def query(sql, params=None):
         return c.execute(sql, params).fetchall()
 
 
-def http(method, path, body=None, key=None, timeout=60):
+def http(method, path, body=None, key=None, timeout=60, *, base_url=API):
     """Return (status_code, json_body). Status 0 means no response at all."""
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Idempotency-Key"] = str(key)
-    req = urllib.request.Request(API + path, method=method, headers=headers,
+    req = urllib.request.Request(base_url + path, method=method, headers=headers,
                                  data=json.dumps(body).encode() if body else None)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -54,9 +54,9 @@ def http(method, path, body=None, key=None, timeout=60):
         return 0, {"detail": repr(e)}
 
 
-def book(fx, seat_ids, key=None, user=None, timeout=60):
+def book(fx, seat_ids, key=None, user=None, timeout=60, *, base_url=API):
     body = {"user_id": user or fx["user"], "session_id": fx["session"], "seat_ids": seat_ids}
-    return http("POST", "/bookings", body, key or uuid.uuid4(), timeout)
+    return http("POST", "/bookings", body, key or uuid.uuid4(), timeout, base_url=base_url)
 
 
 @contextmanager
@@ -64,7 +64,7 @@ def api_server():
     """Start the real application (through app_runner.py) and stop it at the end."""
     if http("GET", "/__metrics", timeout=2)[0] != 0:
         raise SystemExit(f"Port {API_PORT} is already in use. Set TEST_API_PORT.")
-    RESULTS.mkdir(exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
     log = open(RESULTS / "app_server.log", "a", encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(Path(__file__).parent / "app_runner.py")],
                             stdout=log, stderr=subprocess.STDOUT)
@@ -145,8 +145,8 @@ def percentile(values, p):
 
 def save(name, title, header, rows, data):
     """Write results/<name>.json and a Markdown table results/<name>.md."""
-    RESULTS.mkdir(exist_ok=True)
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     (RESULTS / f"{name}.json").write_text(
         json.dumps({"run_at": stamp, "data": data}, indent=2, default=str), encoding="utf-8")
     lines = [f"# {title}", "", f"Run at: {stamp}", "",

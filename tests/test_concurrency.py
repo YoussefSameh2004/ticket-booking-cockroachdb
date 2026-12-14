@@ -87,6 +87,18 @@ def parallel_payment(same_key):
         return ok, codes, res
 
 
+def payment_key_shared_across_bookings():
+    with fixture(2) as fx:
+        bookings = [book(fx, [seat])[1]["booking_id"] for seat in fx["seats"]]
+        key = uuid.uuid4()
+        res = burst([lambda bid=bid: http("POST", f"/bookings/{bid}/pay", key=key)
+                     for bid in bookings])
+        codes = Counter(r[0] for r in res)
+        paid = query("SELECT booking_id FROM payments WHERE idempotency_key = %s", (key,))
+        winner = next((bid for bid, result in zip(bookings, res) if result[0] == 200), None)
+        return codes == {200: 1, 409: 1} and len(paid) == 1 and str(paid[0][0]) == winner, codes, res
+
+
 TESTS = [
     ("50 clients, same seat", "1x200, 49x409", same_seat),
     ("50 inserts, different seats", "50x200", distinct_seats),
@@ -94,6 +106,7 @@ TESTS = [
     ("20 parallel requests, same key", "20x200, one booking", parallel_same_key),
     ("20 parallel payments, same key", "20x200, one payment", lambda: parallel_payment(True)),
     ("20 parallel payments, different keys", "1x200, 19x409", lambda: parallel_payment(False)),
+    ("Two bookings racing to use one payment key", "1x200, 1x409", payment_key_shared_across_bookings),
 ]
 
 

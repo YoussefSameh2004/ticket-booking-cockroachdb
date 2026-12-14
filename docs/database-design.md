@@ -75,7 +75,7 @@ UUID-based primary keys avoid monotonically increasing identifier patterns that 
 
 The event_seat_inventory table uses a composite primary key consisting of (session_id, seat_id). This supports efficient session-based seat lookups and enforces uniqueness for each seat within a session.
 
-However, this key structure may concentrate write activity for highly popular sessions. Its behavior will be evaluated during concurrent booking tests before considering additional distribution optimizations.
+However, this key structure may concentrate write activity for highly popular sessions. The [performance results](../benchmarks/results/performance.md) compare parallel requests for different seats with a race for one seat.
 
 Related records are not guaranteed to reside on the same node. Distributed transactions may therefore be required when operations involve multiple ranges.
 
@@ -105,8 +105,9 @@ The application implements three principal transactional workflows:
 
 All related database changes are performed atomically.
 
-Serialization failures are handled by retrying transactions, while idempotency keys protect against duplicate requests.
+Serialization failures are handled by retrying transactions, while idempotency keys protect against duplicate requests. Replays with changed inputs return HTTP 409. An expired booking is marked EXPIRED when its hold is released or taken over, and any remaining seats are released in the same transaction.
 
+## 10. Availability
 
 The intended replication factor is three replicas per range, distributed across the cluster.
 

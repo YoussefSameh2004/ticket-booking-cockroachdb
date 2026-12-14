@@ -1,0 +1,95 @@
+{
+  "run_at": "2026-12-14T18:38:00+02:00",
+  "data": [
+    {
+      "node": "roach1",
+      "before": {
+        "requests": 325,
+        "success_pct": 100.0,
+        "successes_per_s": 21.66,
+        "needed_client_retry": 0,
+        "p50_ms": 33,
+        "p95_ms": 39,
+        "max_ms": 43
+      },
+      "node down": {
+        "requests": 514,
+        "success_pct": 100.0,
+        "successes_per_s": 17.27,
+        "needed_client_retry": 0,
+        "p50_ms": 27,
+        "p95_ms": 30,
+        "max_ms": 37
+      },
+      "after restart": {
+        "requests": 440,
+        "success_pct": 100.0,
+        "successes_per_s": 21.52,
+        "needed_client_retry": 0,
+        "p50_ms": 31,
+        "p95_ms": 35,
+        "max_ms": 57
+      }
+    },
+    {
+      "node": "roach2",
+      "before": {
+        "requests": 325,
+        "success_pct": 100.0,
+        "successes_per_s": 21.66,
+        "needed_client_retry": 0,
+        "p50_ms": 33,
+        "p95_ms": 39,
+        "max_ms": 51
+      },
+      "node down": {
+        "requests": 483,
+        "success_pct": 100.0,
+        "successes_per_s": 16.27,
+        "needed_client_retry": 0,
+        "p50_ms": 36,
+        "p95_ms": 44,
+        "max_ms": 68
+      },
+      "after restart": {
+        "requests": 419,
+        "success_pct": 100.0,
+        "successes_per_s": 20.43,
+        "needed_client_retry": 0,
+        "p50_ms": 44,
+        "p95_ms": 53,
+        "max_ms": 60
+      }
+    },
+    {
+      "node": "roach3",
+      "before": {
+        "requests": 310,
+        "success_pct": 100.0,
+        "successes_per_s": 20.66,
+        "needed_client_retry": 0,
+        "p50_ms": 44,
+        "p95_ms": 55,
+        "max_ms": 59
+      },
+      "node down": {
+        "requests": 466,
+        "success_pct": 100.0,
+        "successes_per_s": 15.67,
+        "needed_client_retry": 0,
+        "p50_ms": 47,
+        "p95_ms": 53,
+        "max_ms": 75
+      },
+      "after restart": {
+        "requests": 407,
+        "success_pct": 100.0,
+        "successes_per_s": 19.86,
+        "needed_client_retry": 0,
+        "p50_ms": 46,
+        "p95_ms": 75,
+        "max_ms": 109
+      }
+    }
+  ]
+}

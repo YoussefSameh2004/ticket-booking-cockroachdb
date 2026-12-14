@@ -86,6 +86,7 @@ def run_scenario(node, before, down, after):
             compose("start", node)         # never leave a node down
             for t in threads:
                 t.join()
+            events["finished"] = time.monotonic() - start
         m1 = http("GET", "/__metrics")[1]
 
         saved = {str(r[0]) for r in query(
@@ -97,24 +98,29 @@ def run_scenario(node, before, down, after):
     acked = {r["booking_id"] for r in ok}
     lost = acked - saved
     kill = events["kill"]
-    # longest period with no successful response, from the kill until the restart
-    marks = [kill] + sorted(r["end"] for r in ok if kill < r["end"] < events["restart"])
+    # Longest period without a successful response while the node was confirmed down.
+    marks = [events["killed"]] + sorted(
+        r["end"] for r in ok if events["killed"] < r["end"] < events["restart"])
     marks.append(events["restart"])
     outage = max(b - a for a, b in zip(marks, marks[1:]))
     # first success of a request that STARTED after the node was dead
-    fresh = [r["end"] for r in ok if r["start"] >= events["killed"]]
+    fresh = [r["end"] for r in ok
+             if events["killed"] <= r["start"] <= r["end"] < events["restart"]]
     recovery = min(fresh) - events["killed"] if fresh else None
 
     phases = {}
-    for name, lo, hi in (("before", 0, kill), ("node down", kill, events["restart"]),
-                         ("after restart", events["restart"], float("inf"))):
+    for name, lo, hi in (("before", 0, kill), ("node down", events["killed"], events["restart"]),
+                         ("after restart", events["restart"], events["finished"])):
         part = [r for r in log if lo <= r["start"] < hi]
         good = [r for r in part if r["status"] == 200]
+        completed = sum(lo <= r["end"] < hi for r in ok)
         phases[name] = {
             "requests": len(part),
             "success_pct": round(100 * len(good) / len(part), 2) if part else None,
+            "successes_per_s": round(completed / (hi - lo), 2),
             "needed_client_retry": sum(r["attempts"] > 1 for r in good),
             "p50_ms": round(1000 * percentile([r["end"] - r["start"] for r in part], 50)),
+            "p95_ms": round(1000 * percentile([r["end"] - r["start"] for r in part], 95)),
             "max_ms": round(1000 * max((r["end"] - r["start"] for r in part), default=0)),
         }
     return {
@@ -132,19 +138,24 @@ def run_scenario(node, before, down, after):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--nodes", nargs="+", default=["roach1", "roach2", "roach3"])
+    nodes = ["roach1", "roach2", "roach3"]
+    ap.add_argument("--nodes", nargs="+", choices=nodes, default=nodes)
     ap.add_argument("--before", type=int, default=15)
     ap.add_argument("--down", type=int, default=30)
     ap.add_argument("--after", type=int, default=20)
     a = ap.parse_args()
+    if min(a.before, a.down, a.after) <= 0:
+        ap.error("phase durations must be positive")
 
     results = []
     with api_server():
         for node in a.nodes:
             print(f"Scenario: {node} fails")
-            wait_for_replication()
+            if not wait_for_replication():
+                raise SystemExit("Cannot verify three voting replicas. Restore the cluster before testing.")
             r = run_scenario(node, a.before, a.down, a.after)
-            r["passed"] = (r["lost_bookings"] == 0 and r["double_booked_seats"] == 0
+            r["passed"] = (r["failed"] == r["unacknowledged_bookings"] == 0
+                           and r["lost_bookings"] == 0 and r["double_booked_seats"] == 0
                            and r["recovery_s"] is not None)
             results.append(r)
             print("  " + ", ".join(f"{k}={r[k]}" for k in (
@@ -157,7 +168,8 @@ def main():
          [[r[k] for k in keys] for r in results], results)
     phase_rows = [[r["node"], p, *v.values()] for r in results for p, v in r["phases"].items()]
     save("node_failure_phases", "Before / during / after each failure",
-         ["node", "phase", "requests", "success %", "client retries", "p50 ms", "max ms"],
+         ["node", "phase", "requests", "success %", "success/s", "client retries",
+          "p50 ms", "p95 ms", "max ms"],
          phase_rows, [{"node": r["node"], **r["phases"]} for r in results])
     return all(r["passed"] for r in results)
 
