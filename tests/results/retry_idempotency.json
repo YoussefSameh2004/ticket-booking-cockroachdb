@@ -1,0 +1,55 @@
+{
+  "run_at": "2026-12-14 17:49",
+  "data": [
+    {
+      "test": "Real 40001 conflict is retried",
+      "result": "PASS",
+      "detail": "final value 2, attempts 3, errors 0"
+    },
+    {
+      "test": "run_tx retries SerializationFailure",
+      "result": "PASS",
+      "detail": "result 1 after 4 attempts"
+    },
+    {
+      "test": "run_tx retries a dropped connection",
+      "result": "PASS",
+      "detail": "result 1 after 3 attempts"
+    },
+    {
+      "test": "run_tx stops after 6 attempts",
+      "result": "PASS",
+      "detail": "gave up after 6 attempts"
+    },
+    {
+      "test": "Repeated booking and payment are replayed",
+      "result": "PASS",
+      "detail": "booking 200/200, payment 200/200, second ones replayed"
+    },
+    {
+      "test": "Failed booking is fully rolled back",
+      "result": "PASS",
+      "detail": "first 409, free seat stayed AVAILABLE, retry 200"
+    },
+    {
+      "test": "Expired hold cannot be paid and is released",
+      "result": "FAIL",
+      "detail": "pay 409, booking PENDING, seat rebooked 200"
+    },
+    {
+      "test": "Booking key reused with other data is rejected",
+      "result": "FINDING",
+      "detail": "same key with different seats returned 200"
+    },
+    {
+      "test": "Payment key reused on another booking is rejected",
+      "result": "FINDING",
+      "detail": "reusing booking 1's key on booking 2 returned 200; booking 2 is PENDING"
+    },
+    {
+      "test": "Booking that lost its hold becomes EXPIRED",
+      "result": "FINDING",
+      "detail": "old booking is PENDING after losing its seat"
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "run_at": "2026-12-14 17:54",
+  "data": [
+    {
+      "node": "roach1",
+      "before": {
+        "requests": 104,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 535,
+        "max_ms": 957
+      },
+      "node down": {
+        "requests": 218,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 421,
+        "max_ms": 6519
+      },
+      "after restart": {
+        "requests": 147,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 589,
+        "max_ms": 947
+      }
+    },
+    {
+      "node": "roach2",
+      "before": {
+        "requests": 84,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 667,
+        "max_ms": 1806
+      },
+      "node down": {
+        "requests": 90,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 918,
+        "max_ms": 14513
+      },
+      "after restart": {
+        "requests": 75,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 1200,
+        "max_ms": 2228
+      }
+    },
+    {
+      "node": "roach3",
+      "before": {
+        "requests": 55,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 1235,
+        "max_ms": 11419
+      },
+      "node down": {
+        "requests": 77,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 1203,
+        "max_ms": 10652
+      },
+      "after restart": {
+        "requests": 72,
+        "success_pct": 100.0,
+        "needed_client_retry": 0,
+        "p50_ms": 1342,
+        "max_ms": 2242
+      }
+    }
+  ]
+}
