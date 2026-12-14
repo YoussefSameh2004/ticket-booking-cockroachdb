@@ -148,13 +148,15 @@ def payment_key_other_booking():
 
 
 def taken_over_hold():
-    with fixture(1) as fx:
+    with fixture(2) as fx:
         old = book(fx, fx["seats"])[1]["booking_id"]
         expire(fx)
-        book(fx, fx["seats"])            # someone else takes the expired seat
-        http("POST", "/admin/expire-holds")
+        takeover = book(fx, fx["seats"][:1])
         state = http("GET", f"/bookings/{old}")[1]["status"]
-        return state == "EXPIRED", f"old booking is {state} after losing its seat"
+        free = query("SELECT status FROM event_seat_inventory WHERE session_id = %s "
+                     "AND seat_id = %s", (fx["session"], fx["seats"][1]))[0][0]
+        return (takeover[0] == 200 and state == "EXPIRED" and free == "AVAILABLE",
+                f"takeover {takeover[0]}, old booking {state}, remaining seat {free}")
 
 
 REQUIRED = [
@@ -165,8 +167,6 @@ REQUIRED = [
     ("Repeated booking and payment are replayed", replay_booking_and_payment),
     ("Failed booking is fully rolled back", failed_request_leaves_nothing),
     ("Expired hold cannot be paid and is released", expired_hold),
-]
-PROBES = [
     ("Booking key reused with other data is rejected", same_key_other_seats),
     ("Payment key reused on another booking is rejected", payment_key_other_booking),
     ("Booking that lost its hold becomes EXPIRED", taken_over_hold),
@@ -176,16 +176,15 @@ PROBES = [
 def main():
     rows, data = [], []
     with api_server():
-        for tests, bad in ((REQUIRED, "FAIL"), (PROBES, "FINDING")):
-            for name, fn in tests:
-                try:
-                    ok, detail = fn()
-                except Exception as e:
-                    ok, detail = False, repr(e)
-                verdict = "PASS" if ok else bad
-                rows.append([name, detail, verdict])
-                data.append({"test": name, "result": verdict, "detail": detail})
-                print(f"{verdict:8}{name}: {detail}")
+        for name, fn in REQUIRED:
+            try:
+                ok, detail = fn()
+            except Exception as e:
+                ok, detail = False, repr(e)
+            verdict = "PASS" if ok else "FAIL"
+            rows.append([name, detail, verdict])
+            data.append({"test": name, "result": verdict, "detail": detail})
+            print(f"{verdict:8}{name}: {detail}")
     pool.close()
     save("retry_idempotency", "Retry and idempotency test results",
          ["Test", "Observed", "Result"], rows, data)

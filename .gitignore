@@ -224,3 +224,5 @@ __marimo__/
 
 utils
 dataset
+# Local benchmark output
+/benchmarks/runs/

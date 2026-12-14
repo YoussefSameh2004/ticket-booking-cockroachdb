@@ -14,6 +14,7 @@ HOLD_MINUTES = 10
 class SeatsUnavailable(Exception): pass
 class BookingNotPayable(Exception): pass
 class NotFound(Exception): pass
+class IdempotencyConflict(Exception): pass
 
 
 class BookingIn(BaseModel):
@@ -30,6 +31,8 @@ def call(fn):
         raise HTTPException(409, "One or more seats are not available")
     except BookingNotPayable as e:
         raise HTTPException(409, str(e))
+    except IdempotencyConflict:
+        raise HTTPException(409, "Idempotency key already used for a different request")
     except NotFound:
         raise HTTPException(404, "Not found")
     except (psycopg.errors.ForeignKeyViolation, psycopg.errors.CheckViolation):
@@ -56,7 +59,13 @@ def fetch_booking(c, booking_id):
 
 @app.get("/health")
 def health():
-    return {"db_time": str(run_tx(lambda c: c.execute("SELECT now()").fetchone()[0]))}
+    def q(c):
+        # Reading the table also checks that the booking schema has been loaded.
+        return {"db_time": str(c.execute(
+            "SELECT now(), EXISTS (SELECT 1 FROM event_seat_inventory)"
+        ).fetchone()[0])}
+
+    return call(q)
 
 
 @app.get("/sessions/{session_id}/seats")
@@ -72,7 +81,7 @@ def seats(session_id: UUID):
 
 @app.post("/bookings")
 def create_booking(body: BookingIn, idempotency_key: UUID = Header(...)):
-    seat_ids = list(set(body.seat_ids))
+    seat_ids = sorted(set(body.seat_ids))
 
     def tx(c):
         # 1. Idempotency: insert the booking; if the key already exists, return the old one.
@@ -86,11 +95,19 @@ def create_booking(body: BookingIn, idempotency_key: UUID = Header(...)):
                 "SELECT booking_id FROM bookings WHERE user_id = %s AND idempotency_key = %s",
                 (body.user_id, idempotency_key)).fetchone()
             result = fetch_booking(c, old[0])
+            if (result["session_id"] != str(body.session_id)
+                    or [seat["seat_id"] for seat in result["seats"]] != list(map(str, seat_ids))):
+                raise IdempotencyConflict()
             result["replayed"] = True
             return result
         booking_id = row[0]
 
         # 2. Hold every requested seat that is free (or whose hold expired).
+        expired = c.execute(
+            "SELECT DISTINCT booking_id FROM event_seat_inventory "
+            "WHERE session_id = %s AND seat_id = ANY(%s) "
+            "AND status = 'HELD' AND hold_expires_at < now()",
+            (body.session_id, seat_ids)).fetchall()
         held = c.execute(
             f"UPDATE event_seat_inventory SET status = 'HELD', booking_id = %s, "
             f"hold_expires_at = now() + INTERVAL '{HOLD_MINUTES} minutes' "
@@ -102,6 +119,7 @@ def create_booking(body: BookingIn, idempotency_key: UUID = Header(...)):
         # 3. All-or-nothing: raising here rolls back the whole transaction.
         if len(held) != len(seat_ids):
             raise SeatsUnavailable()
+        expire_bookings(c, [row[0] for row in expired])
 
         # 4. Record seats with the price at purchase time, then the total.
         for seat_id, price in held:
@@ -128,13 +146,21 @@ def get_booking(booking_id: UUID):
 
 @app.post("/bookings/{booking_id}/pay")
 def pay(booking_id: UUID, idempotency_key: UUID = Header(...)):
-    def tx(c):
+    def replay(c):
         old = c.execute(
-            "SELECT payment_id, status, amount FROM payments WHERE idempotency_key = %s",
-            (idempotency_key,)).fetchone()
+            "SELECT payment_id, status, amount, booking_id "
+            "FROM payments WHERE idempotency_key = %s", (idempotency_key,)).fetchone()
+        if old is None:
+            return None
+        if old[3] != booking_id:
+            raise IdempotencyConflict()
+        return {"payment_id": str(old[0]), "status": old[1],
+                "amount": str(old[2]), "replayed": True}
+
+    def tx(c):
+        old = replay(c)
         if old:
-            return {"payment_id": str(old[0]), "status": old[1],
-                    "amount": str(old[2]), "replayed": True}
+            return old
 
         b = c.execute(
             "SELECT status, total_amount FROM bookings WHERE booking_id = %s FOR UPDATE",
@@ -153,29 +179,41 @@ def pay(booking_id: UUID, idempotency_key: UUID = Header(...)):
         if n_held != n_seats:
             raise BookingNotPayable("Seat hold expired")
 
-        pid = c.execute(
+        payment = c.execute(
             "INSERT INTO payments (booking_id, idempotency_key, amount, status) "
-            "VALUES (%s, %s, %s, 'SUCCESS') RETURNING payment_id",
-            (booking_id, idempotency_key, b[1])).fetchone()[0]
+            "VALUES (%s, %s, %s, 'SUCCESS') "
+            "ON CONFLICT (idempotency_key) DO NOTHING RETURNING payment_id",
+            (booking_id, idempotency_key, b[1])).fetchone()
+        if payment is None:
+            return replay(c)
         c.execute("UPDATE bookings SET status = 'CONFIRMED' WHERE booking_id = %s", (booking_id,))
         c.execute("UPDATE event_seat_inventory SET status = 'BOOKED', hold_expires_at = NULL "
                   "WHERE booking_id = %s", (booking_id,))
-        return {"payment_id": str(pid), "status": "SUCCESS",
+        return {"payment_id": str(payment[0]), "status": "SUCCESS",
                 "amount": str(b[1]), "replayed": False}
 
     return call(tx)
+
+
+def expire_bookings(c, booking_ids):
+    if not booking_ids:
+        return {"seats_released": 0, "bookings_expired": 0}
+    expired = c.execute(
+        "UPDATE bookings SET status = 'EXPIRED' "
+        "WHERE booking_id = ANY(%s) AND status = 'PENDING'", (booking_ids,)).rowcount
+    released = c.execute(
+        "UPDATE event_seat_inventory SET status = 'AVAILABLE', booking_id = NULL, "
+        "hold_expires_at = NULL WHERE booking_id = ANY(%s) AND status = 'HELD'",
+        (booking_ids,)).rowcount
+    return {"seats_released": released, "bookings_expired": expired}
 
 
 @app.post("/admin/expire-holds")
 def expire_holds():
     def tx(c):
         rows = c.execute(
-            "UPDATE event_seat_inventory SET status = 'AVAILABLE', booking_id = NULL, "
-            "hold_expires_at = NULL WHERE status = 'HELD' AND hold_expires_at < now() "
-            "RETURNING booking_id").fetchall()
-        booking_ids = list({r[0] for r in rows})
-        if booking_ids:
-            c.execute("UPDATE bookings SET status = 'EXPIRED' "
-                      "WHERE booking_id = ANY(%s) AND status = 'PENDING'", (booking_ids,))
-        return {"seats_released": len(rows), "bookings_expired": len(booking_ids)}
+            "SELECT DISTINCT booking_id FROM event_seat_inventory "
+            "WHERE status = 'HELD' AND hold_expires_at < now()").fetchall()
+        return expire_bookings(c, [row[0] for row in rows])
+
     return call(tx)

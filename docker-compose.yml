@@ -9,21 +9,21 @@ services:
     <<: *node
     hostname: roach1
     command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach1
-    ports: ["8090:8080"]
+    ports: ["127.0.0.1:8090:8080"]
     volumes: ["roach1-data:/cockroach/cockroach-data"]
 
   roach2:
     <<: *node
     hostname: roach2
     command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach2
-    ports: ["8081:8080"]
+    ports: ["127.0.0.1:8081:8080"]
     volumes: ["roach2-data:/cockroach/cockroach-data"]
 
   roach3:
     <<: *node
     hostname: roach3
     command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach3
-    ports: ["8082:8080"]
+    ports: ["127.0.0.1:8082:8080"]
     volumes: ["roach3-data:/cockroach/cockroach-data"]
 
   # Runs once to join the three nodes into one cluster, then exits.
@@ -44,10 +44,29 @@ services:
     image: haproxy:3.0
     depends_on: [roach1, roach2, roach3]
     ports:
-      - "26257:26257"   # the app connects here
-      - "8404:8404"     # HAProxy status page
+      - "127.0.0.1:26257:26257"   # SQL access from the host
+      - "127.0.0.1:8404:8404"     # HAProxy status page
     volumes: ["./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
     networks: [roachnet]
+
+  api:
+    profiles: [api]
+    build: ./app
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      haproxy:
+        condition: service_started
+    environment:
+      DB_URL: postgresql://root@haproxy:26257/ticketing?sslmode=disable
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [roachnet]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
 networks:
   roachnet:
